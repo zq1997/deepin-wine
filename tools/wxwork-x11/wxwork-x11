@@ -1,0 +1,86 @@
+#!/bin/bash
+set -eu
+
+app=com.qq.weixin.work.deepin
+files=/opt/apps/$app/files
+wine=deepin-wine10-stable
+base=/opt/$wine
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+dir=$data/wxwork-x11
+entry=$data/applications/wxwork-x11.desktop
+
+supported() {
+    [[ ${XDG_SESSION_TYPE:-} == x11 && $(uname -m) == x86_64 &&
+       $(dpkg-query -W -f='${Version}' "$app" 2>/dev/null) == 5.0.10.6015deepin5 &&
+       $(dpkg-query -W -f='${Version}' "$wine" 2>/dev/null) == 10.14deepin14 &&
+       -x $files/run.sh && -x $base/lib/wine/x86_64-unix/wine &&
+       -r $files/dlls/x86_64-unix/ntdll.so ]]
+}
+
+if [[ ${0##*/} == "$wine" ]]; then
+    export PATH=${PATH#*:}
+    export WINEPREDLL=$dir/lib/wine WINEDLLPATH=$base/lib/wine
+    if [[ ${1:-} == 'c:/Program Files (x86)/WXWork/WXWork.exe' ]]; then
+        export WXWORK_GEOMETRY=$dir/geometry
+        export WXWORK_ORIGINAL_PRELOAD=${LD_PRELOAD-}
+        export LD_PRELOAD=$dir/startup.so${LD_PRELOAD:+:$LD_PRELOAD}
+    fi
+    exec "/usr/bin/$wine" "$@"
+fi
+
+case ${1:-} in
+launch)
+    shift
+    if supported && [[ -r $dir/startup.so && -x $dir/$wine &&
+                       -x $dir/lib/wine/x86_64-unix/wine ]]; then
+        export PATH=$dir:$PATH
+    fi
+    exec "$files/run.sh" "$@"
+    ;;
+install)
+    umask 077
+    supported || { echo '仅支持说明中列出的 X11 环境和软件包版本' >&2; exit 1; }
+    [[ $data =~ ^/[a-zA-Z0-9_./-]+$ ]] || { echo '安装路径不兼容 Desktop Exec 或 LD_PRELOAD' >&2; exit 1; }
+    [[ ! -e $dir && ! -L $dir && ! -e $entry && ! -L $entry ]] ||
+        { echo '目标已存在，请先检查或卸载旧版' >&2; exit 1; }
+    mkdir -p "$data/applications"
+    stage=$(mktemp -d "$data/.wxwork-x11.XXXXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    src=$(dirname "$(realpath "$0")")
+    cc -O2 -Wall -Wextra -fPIC -shared "$src/startup.c" -o "$stage/startup.so" -lX11 -lXrandr -ldl
+    install -m 700 "$src/wxwork-x11" "$stage/wxwork-x11"
+    ln -s wxwork-x11 "$stage/$wine"
+    vendor=$files/dlls
+    unix=$stage/lib/wine/x86_64-unix
+    mkdir -p "$unix"
+    ln -s "$base/bin" "$base/share" "$stage/"
+    ln -s "$vendor"/{wineserver,i386-windows,x86_64-windows} "$stage/lib/wine/"
+    # ntdll.so 通过自身实际路径定位相邻的 wine 和专用库。
+    cp "$vendor/x86_64-unix/ntdll.so" "$unix/"
+    ln -s "$base/lib/wine/x86_64-unix/wine" "$unix/"
+    for f in "$vendor"/x86_64-unix/*.so; do
+        [[ ${f##*/} == ntdll.so ]] || ln -s "$f" "$unix/"
+    done
+    cat > "$stage/launcher.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=WXWork (X11)
+Name[zh_CN]=企业微信（X11 兼容）
+Exec="$dir/wxwork-x11" launch -f %f
+Icon=$app
+StartupWMClass=$app
+Categories=Network;InstantMessaging;
+DESKTOP
+    mv -T "$stage" "$dir"
+    trap - EXIT
+    ln -s "$dir/launcher.desktop" "$entry"
+    ;;
+uninstall)
+    [[ -f $dir/launcher.desktop && ! -L $dir && -f $dir/wxwork-x11 ]] || exit 1
+    if [[ $(readlink "$entry" || :) == "$dir/launcher.desktop" ]]; then
+        unlink "$entry"
+    fi
+    rm -rf -- "$dir"
+    ;;
+*) echo "Usage: $0 install|uninstall|launch" >&2; exit 2 ;;
+esac
