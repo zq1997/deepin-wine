@@ -13,7 +13,7 @@
 
 #define NEXT(name) ((__typeof__(&name))dlsym(RTLD_NEXT, #name))
 
-static _Atomic Window main_window, title_window;
+static _Atomic Window main_window, title_window, search_window;
 static _Atomic long title_deadline;
 static _Atomic int title_height;
 static _Atomic int min_width, min_height;
@@ -118,24 +118,66 @@ static void prepare_title(Display *d, Window w)
     if (bar) XResizeWindow(d, w, p.width, bar);
 }
 
+static int has_title(Display *d, Window w)
+{
+    Atom net_name = XInternAtom(d, "_NET_WM_NAME", True);
+    if (net_name != None) {
+        Atom type = None;
+        int format = 0;
+        unsigned long count = 0, after = 0;
+        unsigned char *data = NULL;
+        if (XGetWindowProperty(d, w, net_name, 0, 64, False, AnyPropertyType,
+                               &type, &format, &count, &after, &data) == Success) {
+            int non_empty = data && count > 0 && data[0] != '\0';
+            if (data) XFree(data);
+            if (non_empty) return 1;
+        }
+    }
+    char *name = NULL;
+    if (XFetchName(d, w, &name)) {
+        int non_empty = name && name[0] != '\0';
+        if (name) XFree(name);
+        if (non_empty) return 1;
+    }
+    return 0;
+}
+
+static int is_search_card(Display *d, Window w, const XWindowAttributes *a, Window main_root)
+{
+    Window search = search_window;
+    XWindowAttributes s;
+    if (!search || w == search || a->width < 200 || a->width > 500 ||
+        a->height < 150 || a->height > 800 ||
+        !XGetWindowAttributes(d, search, &s) || s.map_state != IsViewable ||
+        s.root != main_root)
+        return 0;
+    int beside = a->x == s.x + s.width || (long)a->x + a->width == s.x;
+    int overlap_y = (long)a->y < (long)s.y + s.height && (long)a->y + a->height > s.y;
+    return beside && overlap_y && !has_title(d, w);
+}
+
 static void attach_search(Display *d, Window w)
 {
     Window main = main_window, owner, root, parent, *children = NULL;
     unsigned count;
     XWindowAttributes a, m;
-    // 该版本的搜索结果不接收焦点，缺少所属窗口时会被主窗口遮挡。
+    // 该版本的搜索结果及从中打开的名片不接收焦点，缺少所属窗口时会被主窗口遮挡。
     if (!main || w == main || w == title_window ||
         !XGetWindowAttributes(d, w, &a) || a.map_state != IsUnmapped ||
-        a.override_redirect || a.width != 400 ||
+        a.override_redirect ||
         !XGetWindowAttributes(d, main, &m) || m.map_state != IsViewable ||
-        a.x != m.x + 176 || a.y != m.y + 54 ||
-        XGetTransientForHint(d, w, &owner) || !is_wxwork(d, w) ||
-        !XQueryTree(d, w, &root, &parent, &children, &count)) return;
+        XGetTransientForHint(d, w, &owner)) return;
+    int is_search = a.width == 400 && a.x == m.x + 176 && a.y == m.y + 54;
+    if (!is_search && !is_search_card(d, w, &a, m.root)) return;
+    if (!is_wxwork(d, w) || !XQueryTree(d, w, &root, &parent, &children, &count)) return;
     if (children) XFree(children);
     if (parent != root || root != m.root) return;
     XWMHints *h = XGetWMHints(d, w);
     if (!h) return;
-    if ((h->flags & InputHint) && !h->input) XSetTransientForHint(d, w, main);
+    if ((h->flags & InputHint) && !h->input) {
+        if (is_search) search_window = w;
+        XSetTransientForHint(d, w, main);
+    }
     XFree(h);
 }
 
@@ -209,8 +251,9 @@ int XDestroyWindow(Display *d, Window w)
 {
     remember(d, w);
     if (w == title_window) title_window = None;
+    if (w == search_window) search_window = None;
     if (w == main_window) {
-        main_window = title_window = None;
+        main_window = title_window = search_window = None;
         title_deadline = title_height = 0;
     }
     return NEXT(XDestroyWindow)(d, w);
