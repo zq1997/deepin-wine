@@ -19,6 +19,23 @@ static void check(Window w, int x, int y, int width, int height)
     assert(a.width == width && a.height == height);
 }
 
+static void search_popup(Window main, int input, int offset, Window owner, int attach)
+{
+    Window popup = create(DefaultRootWindow(d), 400, 775), actual;
+    XClassHint app = {"wxwork.exe", "com.qq.weixin.work.deepin"};
+    XWMHints hints = {.flags=InputHint, .input=input};
+    XSetClassHint(d, popup, &app);
+    XSetWMHints(d, popup, &hints);
+    XMoveWindow(d, popup, 110 + offset, 90 + 54);
+    if (owner) XSetTransientForHint(d, popup, owner);
+    XMapWindow(d, popup);
+    if (attach || owner) {
+        assert(XGetTransientForHint(d, popup, &actual));
+        assert(actual == (attach ? main : owner));
+    } else assert(!XGetTransientForHint(d, popup, &actual));
+    XDestroyWindow(d, popup);
+}
+
 static void launch(int min, int restore)
 {
     Window root = DefaultRootWindow(d);
@@ -46,6 +63,30 @@ static void launch(int min, int restore)
     if (restore) check(title, 0, 0, 1280, 32);
     else check(title, 0, 0, 800, 600);
     XResizeWindow(d, title, 1280, 32);
+    search_popup(main, False, 176, None, 1);
+    search_popup(main, True, 176, None, 0);
+    search_popup(main, False, 175, None, 0);
+    search_popup(main, False, 176, other, 0);
+
+    Window owner, sibling = create(main, 1280, 32);
+    XSetTransientForHint(d, sibling, main);
+    XReparentWindow(d, sibling, root, 0, 0);
+    assert(XGetTransientForHint(d, sibling, &owner) && owner == main);
+    XDestroyWindow(d, sibling);
+    XSetTransientForHint(d, title, other);
+    XReparentWindow(d, title, root, 0, 0);
+    assert(XGetTransientForHint(d, title, &owner) && owner == other);
+    XReparentWindow(d, title, main, 0, 0);
+    for (int i = 0; i < 3; ++i) {
+        XSetTransientForHint(d, title, main);
+        XReparentWindow(d, title, root, 0, 0);
+        assert(!XGetTransientForHint(d, title, &owner));
+        XUnmapWindow(d, title);
+        XReparentWindow(d, title, main, 0, 0);
+        XSetTransientForHint(d, title, main);
+        XMapWindow(d, title);
+        assert(XGetTransientForHint(d, title, &owner) && owner == main);
+    }
     XDestroyWindow(d, title);
     XUnmapWindow(d, main);
     XDestroyWindow(d, main);

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <X11/Xlib.h>
+#include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/Xrandr.h>
 #include <dlfcn.h>
@@ -53,23 +54,28 @@ static long seconds(void)
     return now.tv_sec;
 }
 
+static int is_wxwork(Display *d, Window w)
+{
+    XClassHint c = {0};
+    if (!XGetClassHint(d, w, &c)) return 0;
+    int match = c.res_name && c.res_class && !strcmp(c.res_name, "wxwork.exe") &&
+                !strcmp(c.res_class, "com.qq.weixin.work.deepin");
+    XFree(c.res_name);
+    XFree(c.res_class);
+    return match;
+}
+
 static void prepare_main(Display *d, Window w, const char *path)
 {
     XSizeHints h;
-    XClassHint c = {0};
+    Window owner;
     XWindowAttributes a;
     long flags;
     if (!XGetWMNormalHints(d, w, &h, &flags) || !(h.flags & PMinSize) ||
         h.min_width <= h.min_height || h.min_height <= 0 ||
         !XGetWindowAttributes(d, w, &a) || a.map_state != IsUnmapped ||
         a.override_redirect || a.width != h.min_width || a.height != h.min_height ||
-        !XGetClassHint(d, w, &c)) return;
-    Window owner;
-    int match = !XGetTransientForHint(d, w, &owner) && c.res_name && c.res_class && !strcmp(c.res_name, "wxwork.exe") &&
-                !strcmp(c.res_class, "com.qq.weixin.work.deepin");
-    XFree(c.res_name);
-    XFree(c.res_class);
-    if (!match) return;
+        XGetTransientForHint(d, w, &owner) || !is_wxwork(d, w)) return;
     Window root, parent, *children = NULL;
     unsigned count;
     if (!XQueryTree(d, w, &root, &parent, &children, &count)) return;
@@ -112,11 +118,33 @@ static void prepare_title(Display *d, Window w)
     if (bar) XResizeWindow(d, w, p.width, bar);
 }
 
+static void attach_search(Display *d, Window w)
+{
+    Window main = main_window, owner, root, parent, *children = NULL;
+    unsigned count;
+    XWindowAttributes a, m;
+    // 该版本的搜索结果不接收焦点，缺少所属窗口时会被主窗口遮挡。
+    if (!main || w == main || w == title_window ||
+        !XGetWindowAttributes(d, w, &a) || a.map_state != IsUnmapped ||
+        a.override_redirect || a.width != 400 ||
+        !XGetWindowAttributes(d, main, &m) || m.map_state != IsViewable ||
+        a.x != m.x + 176 || a.y != m.y + 54 ||
+        XGetTransientForHint(d, w, &owner) || !is_wxwork(d, w) ||
+        !XQueryTree(d, w, &root, &parent, &children, &count)) return;
+    if (children) XFree(children);
+    if (parent != root || root != m.root) return;
+    XWMHints *h = XGetWMHints(d, w);
+    if (!h) return;
+    if ((h->flags & InputHint) && !h->input) XSetTransientForHint(d, w, main);
+    XFree(h);
+}
+
 int XMapWindow(Display *d, Window w)
 {
     const char *path = getenv("WXWORK_GEOMETRY");
     if (path && !main_window) prepare_main(d, w, path);
     else if (title_deadline && w != main_window) prepare_title(d, w);
+    attach_search(d, w);
     return NEXT(XMapWindow)(d, w);
 }
 
@@ -126,6 +154,20 @@ static void learn_title(Display *d, Window w)
     if (XGetWindowAttributes(d, w, &a) && !a.x && !a.y && a.width >= min_width &&
         a.height > 0 && a.height < min_height / 4)
         title_height = a.height;
+}
+
+int XReparentWindow(Display *d, Window w, Window parent, int x, int y)
+{
+    Window main = main_window, owner, root, previous, *children = NULL;
+    unsigned count;
+    // 顶栏移到根窗口时，避免 Muffin 把它当成新对话框并还原主窗。
+    if (main && w == title_window && XGetTransientForHint(d, w, &owner) &&
+        owner == main && XQueryTree(d, w, &root, &previous, &children, &count)) {
+        if (children) XFree(children);
+        if (previous == main && parent == root)
+            XDeleteProperty(d, w, XA_WM_TRANSIENT_FOR);
+    }
+    return NEXT(XReparentWindow)(d, w, parent, x, y);
 }
 
 static void remember(Display *d, Window w)
